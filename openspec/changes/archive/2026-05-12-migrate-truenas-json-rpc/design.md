@@ -26,6 +26,7 @@ L'applicazione esegue backup configurazione TrueNAS con una POST REST legacy ver
 - Isolare il trasporto API in un componente dedicato per minimizzare il delta sulla funzione `backup()`.
   - Alternativa: modificare inline tutta la funzione. Scartata per ridotta testabilità e maggiore rischio regressioni.
 - Introdurre configurazioni dedicate (`API_USERNAME`, `TRUENAS_WS_URI` opzionale, `TRUENAS_VERIFY_SSL`, timeout).
+  - `API_USERNAME` resta opzionale per il fallback compatibile basato su `auth.login_with_api_key`, ma diventa obbligatoria quando il client espone un flusso di autenticazione username-aware.
   - Alternativa: inferenza implicita da `SERVER_URL` senza override. Scartata per minore controllabilità operativa.
 - Dichiarare un hard cut di compatibilita per target TrueNAS con endpoint `/api/current`; in caso di incompatibilita il sistema fallisce esplicitamente senza fallback REST.
   - Alternativa: mantenere fallback verso la REST legacy. Scartata perché preserva il warning di deprecazione e il rischio di interruzione dopo upgrade.
@@ -56,7 +57,7 @@ l'implementazione sia valida rispetto a questa change.
 
 - Il container dell'applicazione e stato ricostruito con il codice aggiornato.
 - Il target TrueNAS espone l'endpoint JSON-RPC su `/api/current` ed e raggiungibile dalla macchina che esegue il container.
-- Le variabili richieste sono configurate (`SERVER_URL`, `API_KEY`, `API_USERNAME` se richiesto dal target, configurazione TLS/timeout).
+- Le variabili richieste sono configurate (`SERVER_URL`, `API_KEY`, `API_USERNAME` se richiesto dal flusso di autenticazione attivo, configurazione TLS/timeout).
 - Il mount o percorso di destinazione del backup e scrivibile al momento del test.
 
 ### Step 1: Rebuild del container
@@ -72,16 +73,12 @@ Esito atteso:
 ### Step 2: Risoluzione della directory di backup effettiva
 
 ```bash
-docker exec truenas-backup-config python - <<'PY'
-import os
-from dotenv import load_dotenv
-
-load_dotenv()
-print(os.environ.get("BACKUPLOC") or "/app/truenas-backup")
-PY
+docker inspect truenas-backup-config --format '{{range .Config.Env}}{{println .}}{{end}}' | grep '^BACKUPLOC=' || true
+docker inspect truenas-backup-config --format '{{range .Mounts}}{{println .Source " -> " .Destination}}{{end}}'
 ```
 
-Se il percorso risultante e `/app/truenas-backup`, verificarne la scrittura:
+Se `BACKUPLOC` non e impostata, il percorso effettivo e `/app/truenas-backup`.
+Verificarne quindi la scrittura:
 
 ```bash
 docker exec truenas-backup-config sh -lc 'test -w /app/truenas-backup && echo writable'
@@ -91,7 +88,7 @@ Esito atteso:
 - il percorso effettivo e noto
 - la directory e scrivibile
 
-### Step 3: Test positivo con `SEC_SEED=true`
+### Step 3: Smoke test sul percorso reale configurato
 
 ```bash
 docker exec truenas-backup-config python truenas-backup.py --now
@@ -101,15 +98,39 @@ docker logs --tail 50 truenas-backup-config
 Esito atteso:
 - exit code 0
 - presenza nei log di completamento con successo
-- creazione di un nuovo file `.tar`
+- creazione di un nuovo file `.tar` sul percorso reale configurato
 - nessun errore di autenticazione, download o scrittura
 - eventuale ping Uptime Kuma solo in questo caso di successo
 
-### Step 4: Test positivo con `SEC_SEED=false`
+### Step 4: Test positivo isolato con `SEC_SEED=true`
 
 ```bash
-docker exec -e SEC_SEED=false truenas-backup-config python truenas-backup.py --now
-docker logs --tail 50 truenas-backup-config
+docker exec \
+  -e BACKUPLOC=/tmp/tn-jsonrpc-tar \
+  -e SEC_SEED=true \
+  -e UPTIME_KUMA_URL= \
+  -e TELEGRAM_BOT_TOKEN= \
+  -e TELEGRAM_CHAT_ID= \
+  truenas-backup-config \
+  sh -lc 'rm -rf /tmp/tn-jsonrpc-tar && mkdir -p /tmp/tn-jsonrpc-tar && python truenas-backup.py --now && find /tmp/tn-jsonrpc-tar -maxdepth 1 -type f -printf "%f\n"'
+```
+
+Esito atteso:
+- exit code 0
+- creazione di un nuovo file `.tar`
+- nessun impatto sulla retention reale o sulle notifiche esterne
+
+### Step 5: Test positivo isolato con `SEC_SEED=false`
+
+```bash
+docker exec \
+  -e BACKUPLOC=/tmp/tn-jsonrpc-db \
+  -e SEC_SEED=false \
+  -e UPTIME_KUMA_URL= \
+  -e TELEGRAM_BOT_TOKEN= \
+  -e TELEGRAM_CHAT_ID= \
+  truenas-backup-config \
+  sh -lc 'rm -rf /tmp/tn-jsonrpc-db && mkdir -p /tmp/tn-jsonrpc-db && python truenas-backup.py --now && find /tmp/tn-jsonrpc-db -maxdepth 1 -type f -printf "%f\n"'
 ```
 
 Esito atteso:
@@ -117,11 +138,17 @@ Esito atteso:
 - creazione di un nuovo file `.db`
 - il comportamento post-download resta invariato rispetto al caso `.tar`
 
-### Step 5: Test negativo di autenticazione
+### Step 6: Test negativo di autenticazione
 
 ```bash
-docker exec -e API_KEY=invalid truenas-backup-config python truenas-backup.py --now
-docker logs --tail 50 truenas-backup-config
+docker exec \
+  -e BACKUPLOC=/tmp/tn-jsonrpc-badkey \
+  -e API_KEY=1-invalid \
+  -e UPTIME_KUMA_URL=http://127.0.0.1:9 \
+  -e TELEGRAM_BOT_TOKEN= \
+  -e TELEGRAM_CHAT_ID= \
+  truenas-backup-config \
+  sh -lc 'rm -rf /tmp/tn-jsonrpc-badkey && mkdir -p /tmp/tn-jsonrpc-badkey; python truenas-backup.py --now; status=$?; echo EXIT_CODE=$status; echo FILE_COUNT=$(find /tmp/tn-jsonrpc-badkey -maxdepth 1 -type f | wc -l); exit 0'
 ```
 
 Esito atteso:
@@ -131,19 +158,26 @@ Esito atteso:
 - nessun ping Uptime Kuma per questa esecuzione
 - eventuale alert Telegram di errore se configurato
 
-### Step 6: Test negativo di endpoint/compatibilita
+### Step 7: Test negativo di endpoint/compatibilita
 
 ```bash
-docker exec -e TRUENAS_WS_URI=ws://invalid-host/api/current truenas-backup-config python truenas-backup.py --now
-docker logs --tail 50 truenas-backup-config
+docker exec \
+  -e BACKUPLOC=/tmp/tn-jsonrpc-badws \
+  -e TRUENAS_WS_URI=wss://192.168.50.3/not-api \
+  -e UPTIME_KUMA_URL=http://127.0.0.1:9 \
+  -e TELEGRAM_BOT_TOKEN= \
+  -e TELEGRAM_CHAT_ID= \
+  truenas-backup-config \
+  sh -lc 'rm -rf /tmp/tn-jsonrpc-badws && mkdir -p /tmp/tn-jsonrpc-badws; python truenas-backup.py --now; status=$?; echo EXIT_CODE=$status; echo FILE_COUNT=$(find /tmp/tn-jsonrpc-badws -maxdepth 1 -type f | wc -l); exit 0'
 ```
 
 Esito atteso:
 - exit code non zero
 - errore classificato come trasporto o compatibilita server
 - nessun fallback verso il percorso REST legacy
+- nessun nuovo file di backup creato
 
-### Step 7: Verifica statica di assenza REST legacy
+### Step 8: Verifica statica di assenza REST legacy
 
 ```bash
 rg -n '/api/v2\.0/config/save|Authorization": f"Bearer' \
@@ -155,7 +189,7 @@ rg -n '/api/v2\.0/config/save|Authorization": f"Bearer' \
 Esito atteso:
 - nessun match nel percorso eseguibile dell'applicazione
 
-### Step 8: Verifica operativa lato TrueNAS
+### Step 9: Verifica operativa lato TrueNAS
 
 Dopo almeno un'esecuzione riuscita, controllare che TrueNAS non continui a
 segnalare uso della REST API deprecata da parte dell'host del container.

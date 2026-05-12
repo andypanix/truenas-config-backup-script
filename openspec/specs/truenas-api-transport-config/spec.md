@@ -1,7 +1,12 @@
-## ADDED Requirements
+# Capability: truenas-api-transport-config
+
+## Purpose
+Definire la configurazione esplicita del trasporto API remoto e la classificazione degli errori per il flusso di backup TrueNAS via JSON-RPC.
+
+## Requirements
 
 ### Requirement: Configurazione esplicita trasporto API
-Il sistema MUST esporre una configurazione esplicita del trasporto API remoto per la connessione JSON-RPC, includendo nome utente API quando richiesto dal meccanismo di autenticazione del server, URI WebSocket (o derivazione deterministica da URL base), policy di verifica TLS e timeout di chiamata/download.
+Il sistema MUST esporre una configurazione esplicita del trasporto API remoto per la connessione JSON-RPC, includendo nome utente API per i flussi di autenticazione che lo richiedono, URI WebSocket (o derivazione deterministica da URL base), policy di verifica TLS e timeout di chiamata/download.
 
 #### Scenario: Configurazione completa fornita
 - **WHEN** l'utente configura nome utente API, URI WebSocket, verify SSL e timeout
@@ -12,9 +17,9 @@ Il sistema MUST esporre una configurazione esplicita del trasporto API remoto pe
 - **THEN** il sistema lo deriva in modo deterministico dall'URL base del server
 - **THEN** registra il valore risolto in log diagnostico
 
-#### Scenario: Nome utente API richiesto dal server
-- **WHEN** il server remoto richiede nome utente insieme alla API key per autenticare la sessione
-- **THEN** il sistema richiede che il nome utente API sia configurato prima di tentare la connessione
+#### Scenario: Nome utente API richiesto dal flusso di autenticazione attivo
+- **WHEN** il flusso di autenticazione attivo richiede nome utente insieme alla API key per autenticare la sessione
+- **THEN** il sistema richiede che il nome utente API sia configurato prima di tentare chiamate RPC autenticate
 - **THEN** usa tale nome utente nella richiesta di autenticazione
 
 ### Requirement: Errori di configurazione e trasporto classificati
