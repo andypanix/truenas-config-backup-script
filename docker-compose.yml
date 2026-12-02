@@ -7,3 +7,7 @@ services:
       - .env
     volumes:
       - ./truenas-backup:/app/truenas-backup
+    logging:
+      driver: gelf
+      options:
+        gelf-address: udp://192.168.50.18:12201
