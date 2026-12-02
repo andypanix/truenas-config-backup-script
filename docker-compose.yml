@@ -6,7 +6,8 @@ services:
     env_file:
       - .env
     volumes:
-      - ./truenas-backup:/app/truenas-backup
+      # - ./truenas-backup:/app/truenas-backup
+      - /mnt/router/TrueNAS:/app/truenas-backup
     logging:
       driver: gelf
       options:

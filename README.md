@@ -12,6 +12,21 @@ This script is designed to automate the process of creating backups of your True
    docker compose up -d --build
    ```
 
+### TrueNAS Version Requirement
+
+This project now uses the supported JSON-RPC 2.0 over WebSocket API (`/api/current`).
+Use TrueNAS 25.04 or newer.
+
+### Transport Configuration
+
+The script supports explicit API transport settings via environment variables:
+
+- `API_USERNAME`: Username associated with the API key (required when the active client/server auth flow uses username-aware API key authentication)
+- `TRUENAS_WS_URI`: Optional explicit WebSocket URI (`ws(s)://host/api/current`)
+- `TRUENAS_VERIFY_SSL`: TLS certificate verification for TrueNAS API (`true`/`false`)
+- `TRUENAS_API_TIMEOUT`: Timeout (seconds) for WebSocket API calls
+- `TRUENAS_DOWNLOAD_TIMEOUT`: Timeout (seconds) for backup file download
+
 ## Security Considerations (API Key)
 
 ⚠️ **IMPORTANT:** In TrueNAS CORE (and older versions of SCALE), downloading the system configuration with the `secretseed` requires administrative privileges. This means the API Key you provide in the `.env` file usually has **root-level access** to your NAS.
@@ -30,7 +45,8 @@ Create the backup directory: The script creates a directory for storing backup f
 
 Define the backup function: The backup() function is responsible for creating a new backup of the TrueNAS configuration and deleting old backups if the maximum number of backup files is reached. The function does the following:
 Generates a file name for the backup based on the hostname and the current date and time.
-Sends a POST request to the TrueNAS API to save the configuration.
+Authenticates to TrueNAS over JSON-RPC WebSocket and requests `core.download` for `config.save`.
+Downloads the generated backup stream from the provided temporary download URL.
 Writes the configuration data to a file in the backup directory.
 Checks if there are more backup files than the maximum number allowed and deletes the oldest backup files until the limit is reached.
 
